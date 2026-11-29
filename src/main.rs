@@ -55,6 +55,7 @@ fn settings_of(setup: &Setup<Config, SystemConfig>) -> (Settings, HashSet<String
         policy: Policy { allow_encrypted: c.include_encrypted, overrides },
         units: load_units(&c.unit_names_file),
         audio_base: c.audio_base.trim().to_string(),
+        public_base: c.public_base.trim().trim_end_matches('/').to_string(),
         days: c.days,
         audio_max: u64::from(c.max_audio_mb) << 20,
         token: c.token.trim().to_string(),

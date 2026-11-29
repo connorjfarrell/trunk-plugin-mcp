@@ -301,6 +301,10 @@ fn a_recording_comes_back_as_audio() {
         "the file's bytes"
     );
     assert!(call_tool(&ctx, "get_call", json!({ "call_id": id })).contains(&format!("GET /audio/{id}")));
+    // Behind a proxy: the download is named by its public address.
+    ctx.settings.write().unwrap().public_base = "https://scan.example.com/mcp/xyz".into();
+    assert!(call_tool(&ctx, "get_call", json!({ "call_id": id })).contains(&format!("download https://scan.example.com/mcp/xyz/audio/{id}.wav")));
+    ctx.settings.write().unwrap().public_base.clear();
     // Too big for a reply: pointed at the download instead.
     ctx.settings.write().unwrap().audio_max = 2;
     let (c, err) = tool_content(&ctx, "get_audio", json!({ "call_id": id }));

@@ -45,6 +45,10 @@ pub struct Config {
     ///
     /// The address of the Playback interface (http://host:8766), so a call can be given a link to listen to it.
     pub audio_base: String,
+    /// This server's public address
+    ///
+    /// How a client reaches this server from outside, up to where `/audio/<call id>` starts (https://scan.example.com/mcp/<secret> when a proxy forwards that path here). Recordings are then given to the assistant as downloads from there. Leave empty to say only "on this server".
+    pub public_base: String,
 }
 
 impl Default for Config {
@@ -59,6 +63,7 @@ impl Default for Config {
             max_audio_mb: 10,
             unit_names_file: String::new(),
             audio_base: String::new(),
+            public_base: String::new(),
         }
     }
 }
@@ -89,6 +94,10 @@ impl Config {
         }
         if !crate::http::is_local(&self.bind) && self.token.trim().len() < 16 {
             return Err("to listen beyond this machine, set an access token of at least 16 characters".into());
+        }
+        let p = self.public_base.trim();
+        if !p.is_empty() && !(p.starts_with("https://") || p.starts_with("http://")) {
+            return Err("the public address starts with https:// (or http://)".into());
         }
         crate::net::parse_list(&self.allowed_networks)?;
         Ok(())

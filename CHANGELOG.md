@@ -2,6 +2,11 @@
 
 Each version's section is its GitHub release notes.
 
+## [0.2.1] — 2026-11-28
+
+- New **This server's public address** setting. When a proxy forwards `/audio/<call id>` to the plugin from outside, `get_call` names the recording's
+  download at that address (`https://host/path/audio/<id>.wav`) instead of "on this server".
+
 ## [0.2.0] — 2026-11-23
 
 - New `get_audio` tool: a call's recording is returned to the client as an audio file (WAV, M4A or MP3, as the recorder saved it), up to a new
