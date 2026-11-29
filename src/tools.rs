@@ -23,6 +23,8 @@ pub struct Settings {
     pub units: HashMap<i64, String>,
     /// Where the recordings are served (Playback's address), for listen links.
     pub audio_base: String,
+    /// Where a client outside reaches this server, up to `/audio/<id>` (empty: unknown).
+    pub public_base: String,
     pub days: u32,
     /// The largest recording `get_audio` hands over in a reply, in bytes.
     pub audio_max: u64,
@@ -403,7 +405,12 @@ fn get_call(ctx: &Ctx, a: &Value) -> Result<String, String> {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("wav");
             out.push(format!("listen: {}/calls/{}.{ext}", s.audio_base.trim_end_matches('/'), r.key));
         }
-        out.push(format!("audio: get_audio tool, or GET /audio/{} on this server", r.id));
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("wav");
+        if s.public_base.is_empty() {
+            out.push(format!("audio: get_audio tool, or GET /audio/{} on this server", r.id));
+        } else {
+            out.push(format!("audio: get_audio tool, or download {}/audio/{}.{ext}", s.public_base, r.id));
+        }
     } else {
         out.push("no audio file kept".into());
     }

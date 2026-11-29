@@ -26,6 +26,9 @@ Recordings can also be downloaded directly, with the same token and network rule
 curl -H "Authorization: Bearer YOUR-TOKEN" -o call.wav http://127.0.0.1:8770/audio/CALL-ID
 ```
 
+Behind a reverse proxy, set **This server's public address** to where clients reach it (up to, not including, `/audio/<id>`) and `get_call` gives the
+download's full address. The proxy must forward `<public address>/audio/<id>` to the plugin's `/audio/<id>` with the token.
+
 `get_audio` sends a recording up to **Largest recording to send in a reply** (10 MB by default; a call is usually well under 1 MB); a longer one is
 refused with a pointer to `/audio/<id>`, which has no limit. Encrypted calls' recordings follow the same **Include encrypted calls** setting as their transcripts.
 
