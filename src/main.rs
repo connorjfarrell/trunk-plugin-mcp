@@ -21,7 +21,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, Plugin, Setup, State, topic};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, Plugin, Setup, State, Topic};
 
 use config::{Config, SystemConfig};
 use index::Index;
@@ -85,7 +85,7 @@ impl Plugin for Mcp {
     type SystemConfig = SystemConfig;
 
     fn manifest() -> Manifest {
-        Manifest { name: "Claude (MCP)".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], live_settings: true, ..trunk_recorder_plugin::manifest!() }
+        Manifest { name: "Claude (MCP)".into(), subscribe: vec![Topic::CallConcluded], live_settings: true, ..trunk_recorder_plugin::manifest!() }
     }
 
     fn start(host: Host, setup: Setup<Config, SystemConfig>) -> Result<Self, String> {
