@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{Datelike, Local};
 use serde_json::{Value, json};
-use trunk_recorder_plugin::{Plugin, testing};
+use trunk_recorder_plugin::{Plugin, Topic, testing};
 
 use crate::config::Config;
 use crate::index::Index;
@@ -271,7 +271,7 @@ fn settings_are_checked_and_the_plugin_says_what_it_is() {
     assert!(Config { allowed_networks: "172.16.0.0/12, 192.168.0.0/16".into(), ..Default::default() }.check().is_ok());
     assert!(Config { allowed_networks: "banana".into(), ..Default::default() }.check().is_err());
     let m = crate::Mcp::manifest();
-    assert_eq!(m.subscribe, vec!["call.concluded".to_string()]);
+    assert_eq!(m.subscribe, vec![Topic::CallConcluded]);
     assert!(m.live_settings);
     assert_eq!(m.id, "mcp");
 }
