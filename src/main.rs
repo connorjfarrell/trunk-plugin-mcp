@@ -17,11 +17,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, Plugin, Setup, State, topic};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, Outcome, Plugin, Setup, State, topic};
 
 use config::{Config, SystemConfig};
 use index::Index;
@@ -38,6 +38,8 @@ struct Mcp {
     nudge: Option<Sender<()>>,
     stop: Arc<AtomicBool>,
     skip: Arc<RwLock<HashSet<String>>>,
+    /// Concluded calls the recorder is waiting to hear about: reported once the indexer has had a pass over them.
+    pending: Arc<Mutex<Vec<String>>>,
     indexer: Option<JoinHandle<()>>,
     listening: (String, u16),
 }
@@ -98,15 +100,19 @@ impl Plugin for Mcp {
         let server = http::Server::start(setup.config.bind.trim(), setup.config.port, ctx.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let skip = Arc::new(RwLock::new(skip));
+        let pending = Arc::new(Mutex::new(Vec::<String>::new()));
         let (tx, rx) = mpsc::channel::<()>();
         let indexer = {
-            let (ctx, stop, skip, host, addr) = (ctx.clone(), stop.clone(), skip.clone(), host.clone(), server.addr.clone());
+            let (ctx, stop, skip, pending, host, addr) = (ctx.clone(), stop.clone(), skip.clone(), pending.clone(), host.clone(), server.addr.clone());
             std::thread::Builder::new()
                 .name("mcp-index".into())
                 .spawn(move || {
                     loop {
                         let days = ctx.settings.read().unwrap().days;
+                        // Taken before the pass: a call that concluded has its files on disk, so this pass reads it.
+                        let calls = std::mem::take(&mut *pending.lock().unwrap());
                         ctx.index.pass(days, &|s| skip.read().unwrap().contains(s), &|| stop.load(Ordering::Relaxed));
+                        settle(&host, &ctx.index, &calls, if stop.load(Ordering::Relaxed) { "recorder stopping" } else { "not found in the index" });
                         report(&host, &ctx, &addr);
                         match rx.recv_timeout(EVERY) {
                             Ok(()) => while rx.try_recv().is_ok() {},
@@ -123,10 +129,25 @@ impl Plugin for Mcp {
         host.info(format!("serving MCP at http://{}/mcp; indexing {}", server.addr, root.display()));
         report(&host, &ctx, &server.addr);
         let listening = (setup.config.bind.trim().to_string(), setup.config.port);
-        Ok(Mcp { host, ctx, server: Some(server), nudge: Some(tx), stop, skip, indexer: Some(indexer), listening })
+        Ok(Mcp { host, ctx, server: Some(server), nudge: Some(tx), stop, skip, pending, indexer: Some(indexer), listening })
     }
 
-    fn call_concluded(&mut self, _call: ConcludedCall) {
+    /// Every call is answered with one `call.result`, so the recorder can let go of its files: `Skipped` for a call this plugin doesn't
+    /// index (a system left out, or a call JSON that isn't in the recordings folder), otherwise `Ok` once a pass over the recordings has
+    /// put it in the index (`Failed` if the pass didn't).
+    fn call_concluded(&mut self, call: ConcludedCall) {
+        // The recorder keeps a call JSON it won't keep for good in its RAM spool, not the recordings folder, where the indexer looks.
+        let json = &call.files.json;
+        if json.as_os_str().is_empty() || !json.starts_with(&self.ctx.index.root) {
+            self.host.call_result(&call.path, Outcome::Skipped, "its call JSON isn't kept, so it isn't indexed", "");
+            return;
+        }
+        // The same test the indexer applies to a day folder: the system is the path's first part.
+        if self.skip.read().unwrap().contains(call.path.split('/').next().unwrap_or("")) {
+            self.host.call_result(&call.path, Outcome::Skipped, "this system is left out of the index", "");
+            return;
+        }
+        self.pending.lock().unwrap().push(call.path);
         if let Some(tx) = &self.nudge {
             let _ = tx.send(());
         }
@@ -156,6 +177,7 @@ impl Plugin for Mcp {
         if let Some(t) = self.indexer.take() {
             let _ = t.join();
         }
+        settle(&self.host, &self.ctx.index, &std::mem::take(&mut *self.pending.lock().unwrap()), "recorder stopping");
     }
 }
 
@@ -164,6 +186,27 @@ fn be_gentle() {
     let pid = std::process::id().to_string();
     for (cmd, args) in [("ionice", vec!["-c", "2", "-n", "7", "-p", &pid]), ("renice", vec!["-n", "10", "-p", &pid])] {
         let _ = std::process::Command::new(cmd).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
+}
+
+/// Tell the recorder what became of `calls` (their paths) after a pass: `Ok` for each now in the index, `Failed` for the rest
+/// (`missing` says why, unless the index has an error of its own to give).
+fn settle(host: &Host, index: &Index, calls: &[String], missing: &str) {
+    if calls.is_empty() {
+        return;
+    }
+    let found = index.indexed(calls);
+    let why = match (&found, index.status().last_error.as_str()) {
+        (Err(e), _) => e.clone(),
+        (Ok(_), "") => missing.to_string(),
+        (Ok(_), e) => format!("not indexed: {e}"),
+    };
+    for path in calls {
+        if found.as_ref().is_ok_and(|f| f.contains(path)) {
+            host.call_result(path, Outcome::Ok, "", "");
+        } else {
+            host.call_result(path, Outcome::Failed, &why, "");
+        }
     }
 }
 
