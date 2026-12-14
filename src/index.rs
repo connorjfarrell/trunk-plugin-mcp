@@ -82,6 +82,13 @@ impl Index {
         Ok(c)
     }
 
+    /// Which of these calls (by their path under the recordings folder, without an extension) are in the index.
+    pub fn indexed(&self, calls: &[String]) -> Result<std::collections::HashSet<String>, String> {
+        let c = self.reader()?;
+        let mut st = c.prepare("SELECT 1 FROM calls WHERE key=?1").map_err(|e| format!("can't read the index: {e}"))?;
+        Ok(calls.iter().filter(|k| st.exists([k.as_str()]).unwrap_or(false)).cloned().collect())
+    }
+
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
     }

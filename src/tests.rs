@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{Datelike, Local};
 use serde_json::{Value, json};
-use trunk_recorder_plugin::{Plugin, testing};
+use trunk_recorder_plugin::{ConcludedCall, Outcome, Plugin, Setup, System, testing};
 
 use crate::config::Config;
 use crate::index::Index;
@@ -351,4 +351,113 @@ fn a_recording_downloads_over_http_with_the_token() {
     assert_eq!(http_request(&a, "GET /audio/987654 HTTP/1.1\r\nAuthorization: Bearer a-long-enough-secret", "").0, 404);
     assert_eq!(http_request(&a, "GET /audio/nope HTTP/1.1\r\nAuthorization: Bearer a-long-enough-secret", "").0, 400);
     server.stop();
+}
+
+/// A plugin as the recorder starts it: the capture folder `dir`, a free port, and systems `sys1` and `left` (which is left out of the index).
+fn start_plugin(dir: &Path) -> (crate::Mcp, testing::Captured) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let config = Config { port, ..Default::default() };
+    let system = |index, name: &str, skip| System {
+        index,
+        short_name: name.into(),
+        kind: "p25".into(),
+        name: String::new(),
+        fcc: Default::default(),
+        fcc_call_sign: String::new(),
+        fcc_name: String::new(),
+        sites: vec![],
+        config: Some(crate::config::SystemConfig { skip }),
+        settings: config.clone(),
+    };
+    let setup = Setup {
+        systems: vec![system(0, "sys1", false), system(1, "left", true)],
+        config,
+        host: Default::default(),
+        capture_dir: dir.to_path_buf(),
+        data_dir: dir.join("data"),
+        audio_formats: vec!["wav".into()],
+    };
+    let (host, said) = testing::capture();
+    (crate::Mcp::start(host, setup).unwrap(), said)
+}
+
+/// A call as the recorder concludes it, at `path` (which is where `write_call` put the files of a call that is on disk).
+fn concluded(dir: &Path, system: &str, tg: u32, path: Option<String>) -> ConcludedCall {
+    let mut c = testing::call(dir, system, tg);
+    if let Some(p) = path {
+        c.path = p;
+    }
+    c
+}
+
+/// What the plugin has said about calls, once there are `n` of them (the indexer answers in its own time).
+fn results_after(said: &testing::Captured, n: usize) -> Vec<(String, Outcome, String, String)> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let r = said.output().results();
+        if r.len() >= n || std::time::Instant::now() > until {
+            return r;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn every_concluded_call_is_answered_once() {
+    let dir = testing::temp_dir("mcp-result");
+    let t = t0();
+    write_call(&dir, "sys1", 100, "Fire Disp", "Metro Fire", t, &[9001], Some("Medic 3 respond"), false, None);
+    let d = Local::now().date_naive();
+    let indexed = format!("sys1/{}/{}/{}/100-{t}_851000000.0", d.year(), d.month(), d.day());
+    let (mut plugin, said) = start_plugin(&dir);
+    // One that gets indexed, one from a system left out, and one the index can't hold (its day is outside the window).
+    plugin.call_concluded(concluded(&dir, "sys1", 100, Some(indexed.clone())));
+    plugin.call_concluded(concluded(&dir, "left", 200, None));
+    let stale = concluded(&dir, "sys1", 300, None);
+    plugin.call_concluded(stale.clone());
+    let mut r = results_after(&said, 3);
+    r.sort_by(|a, b| a.0.cmp(&b.0));
+    let skipped = concluded(&dir, "left", 200, None).path;
+    assert_eq!(r.len(), 3, "{r:?}");
+    let by = |path: &str| r.iter().find(|x| x.0 == path).unwrap_or_else(|| panic!("no result for {path}: {r:?}"));
+    assert_eq!(by(&indexed).1, Outcome::Ok);
+    assert_eq!(by(&skipped).1, Outcome::Skipped);
+    assert_eq!(by(&stale.path).1, Outcome::Failed);
+    assert!(by(&stale.path).2.contains("index"), "it says why: {r:?}");
+    // The index has the call by the time it is reported Ok.
+    let c = Index::open(&dir, &dir.join("data/index.db")).unwrap().reader().unwrap();
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM calls WHERE key=?1", [&indexed], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    plugin.shutdown(std::time::Duration::from_secs(1));
+    assert_eq!(said.output().results().len(), 3, "shutting down says nothing more about calls already answered");
+}
+
+#[test]
+fn a_call_waiting_when_the_recorder_stops_is_answered() {
+    let dir = testing::temp_dir("mcp-result-stop");
+    let (mut plugin, said) = start_plugin(&dir);
+    let call = concluded(&dir, "sys1", 100, None);
+    plugin.call_concluded(call.clone());
+    plugin.shutdown(std::time::Duration::from_secs(1));
+    let r = said.output().results();
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].0.as_str(), r[0].1), (call.path.as_str(), Outcome::Failed));
+}
+
+#[test]
+fn a_call_whose_json_is_not_in_the_recordings_folder_is_skipped() {
+    // With "Keep call JSON" off and the recorder's RAM spool on, the JSON is in the spool: the index never sees it, and must not call that a failure.
+    let dir = testing::temp_dir("mcp-result-spool");
+    let spool = testing::temp_dir("mcp-spool");
+    let (mut plugin, said) = start_plugin(&dir);
+    let mut spooled = concluded(&spool, "sys1", 100, None);
+    spooled.path = concluded(&dir, "sys1", 100, None).path;
+    let mut none = concluded(&dir, "sys1", 200, None);
+    none.files.json = PathBuf::new();
+    plugin.call_concluded(spooled.clone());
+    plugin.call_concluded(none.clone());
+    let r = said.output().results();
+    plugin.shutdown(std::time::Duration::from_secs(1));
+    assert_eq!(r.len(), 2, "answered at once: {r:?}");
+    assert!(r.iter().all(|x| x.1 == Outcome::Skipped && x.2.contains("JSON")), "{r:?}");
+    assert_eq!(said.output().results().len(), 2, "and only once");
 }
